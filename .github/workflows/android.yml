@@ -1,5 +1,5 @@
 
-name: Ses Kayit Studyo APK
+name: Ses Kaydedici APK
 
 on:
   workflow_dispatch:
@@ -19,7 +19,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Find and extract Android project
+      - name: Extract Android project
         shell: bash
         run: |
           set -e
@@ -28,7 +28,7 @@ jobs:
           ZIP_FILE=$(find . -maxdepth 4 -type f -iname '*.zip' -print -quit)
 
           if [ -z "$ZIP_FILE" ]; then
-            echo "::error::Android project ZIP not found!"
+            echo "::error::Android ZIP bulunamadi!"
             exit 1
           fi
 
@@ -40,7 +40,7 @@ jobs:
             -print -quit)
 
           if [ -z "$SETTINGS_FILE" ]; then
-            echo "::error::Gradle settings file not found!"
+            echo "::error::Gradle settings bulunamadi!"
             exit 1
           fi
 
@@ -59,29 +59,58 @@ jobs:
           gradle-version: '8.7'
 
       - name: Install Android SDK
+        shell: bash
         run: |
           set -e
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager -print -quit)
-          yes | "$SDKMANAGER" --licenses || true
-          "$SDKMANAGER" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
 
-      - name: Configure release signing
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" \
+            -type f -name sdkmanager -print -quit)
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::SDK Manager bulunamadi!"
+            exit 1
+          fi
+
+          yes | "$SDKMANAGER" --licenses || true
+
+          "$SDKMANAGER" \
+            "platform-tools" \
+            "platforms;android-34" \
+            "build-tools;34.0.0"
+
+      - name: Prepare and verify signing key
+        shell: bash
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        shell: bash
         run: |
           set -e
+
           test -n "$KEYSTORE_BASE64"
           test -n "$KEYSTORE_PASSWORD"
           test -n "$KEY_ALIAS"
           test -n "$KEY_PASSWORD"
 
-          echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+          printf '%s' "$KEYSTORE_BASE64" \
+            | base64 --decode > "$RUNNER_TEMP/release.jks"
+
+          test -s "$RUNNER_TEMP/release.jks"
+
+          keytool -list \
+            -keystore "$RUNNER_TEMP/release.jks" \
+            -storepass "$KEYSTORE_PASSWORD" \
+            -alias "$KEY_ALIAS"
+
           echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+
+      - name: Configure Android project
+        shell: bash
+        run: |
+          set -e
 
           python3 - "$PROJECT_DIR/app/build.gradle.kts" <<'PY'
           import sys
@@ -94,6 +123,7 @@ jobs:
           s = s.replace('versionName = "2.0"', 'versionName = "2.1"')
 
           old = 'buildTypes { release { isMinifyEnabled = false } }'
+
           new = '''
           signingConfigs {
               create("release") {
@@ -113,10 +143,9 @@ jobs:
           '''
 
           if old not in s:
-              raise SystemExit("Beklenen buildTypes satırı bulunamadı; Gradle dosyası değiştirilmedi.")
+              raise SystemExit("Gradle buildTypes satiri bulunamadi!")
 
-          s = s.replace(old, new)
-          p.write_text(s)
+          p.write_text(s.replace(old, new))
           PY
 
           cat > "$PROJECT_DIR/gradle.properties" <<'EOF'
@@ -125,33 +154,42 @@ jobs:
           org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
           EOF
 
-      - name: Build signed Release APK
+      - name: Build signed APK
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        shell: bash
         run: |
+          set -e
           cd "$PROJECT_DIR"
           gradle assembleRelease --stacktrace
 
-      - name: Verify APK
+      - name: Prepare APK
+        shell: bash
         run: |
           set -e
+
           APK="$PROJECT_DIR/app/build/outputs/apk/release/app-release.apk"
-          test -f "$APK"
+
+          if [ ! -f "$APK" ]; then
+            echo "::error::APK bulunamadi!"
+            exit 1
+          fi
+
           mkdir -p release
-          cp "$APK" release/SesKayitStudyo.apk
+          cp "$APK" release/SesKaydedici.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v2.1.0
-          name: Ses Kayıt Stüdyosu 2.1
+          name: Ses Kaydedici 2.1
           body: |
-            Ses Kayıt Stüdyosu 2.1
+            Ses Kaydedici 2.1
             - İmzalı Android APK
             - Güncelleme altyapısı için sürüm
-          files: release/SesKayitStudyo.apk
+          files: release/SesKaydedici.apk
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
